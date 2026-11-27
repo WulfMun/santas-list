@@ -1,0 +1,14 @@
+/archive/*.html
+/node_modules/
+/test-results/
+/playwright-report/
+/dist/
+/private/
+/backups/
+*.json
+*.db
+*.sqlite*
+.env
+.env.*
+*.pem
+*.key
