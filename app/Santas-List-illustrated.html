@@ -6,10 +6,12 @@
 <meta name="theme-color" content="#0b1a2b">
 <title>Santa's List</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%2314322f'/><path d='M50 13 29 42h11L20 68h24v16h12V68h24L60 42h11Z' fill='%23f4c766'/></svg>">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/tree-192.png">
 <style>
+@font-face{font-family:'DM Serif Display';src:url('fonts/dm-serif-display-regular.woff2') format('woff2');font-display:swap}
+@font-face{font-family:'DM Serif Display';src:url('fonts/dm-serif-display-italic.woff2') format('woff2');font-style:italic;font-display:swap}
+@font-face{font-family:Nunito;src:url('fonts/nunito.woff2') format('woff2');font-weight:400 900;font-display:swap}
 :root{
   --red:#e0474c;--red-d:#a82a33;--green:#2f9e63;--green-d:#1d6b43;--gold:#f4c766;--gold-d:#c99a37;
   --sky1:#0b2224;--sky2:#123a3a;--sky3:#1a4a46;
@@ -280,9 +282,10 @@ body.light .shead > svg, body.light .empty-gift-art { color: var(--red-d); }
   <header>
     <div class="tag">✦ Christmas <b id="yearLabel"></b> ✦</div>
     <h1>Santa's <em>List</em></h1>
+    <button type="button" class="btn ghost sm" id="installApp" onclick="installApp()" hidden>Add to home screen</button>
   </header>
   <main id="page"></main>
-  <footer>Saved in this browser · Export a backup now and then</footer>
+  <footer>Saved on this device</footer>
 </div>
 
 <nav id="nav"></nav>
@@ -329,7 +332,6 @@ body.light .shead > svg, body.light .empty-gift-art { color: var(--red-d); }
     </details>
     <details class="opt"><summary>Product link &amp; photo</summary>
       <label>Product link<input name="url" type="text" autocomplete="off" placeholder="Paste a link or a share message"></label>
-      <button type="button" class="btn ghost sm" id="fetchBtn" style="margin-top:8px">Try fetching product details</button>
       <label>Image URL<input name="image" type="url" placeholder="https://…"></label>
       <label>Or upload a photo<input id="photoFile" type="file" accept="image/*"></label>
       <span class="hint" id="imageHint"></span>
@@ -393,11 +395,39 @@ const defaults={scheme:12,theme:(()=>{try{return localStorage.getItem('santas-th
 let extra=load(K_EXTRA,{})||{};
 let wishlist=Array.isArray(extra.wishlist)?extra.wishlist:[];
 let prefs={...defaults,...(extra.prefs||{})},notes=extra.notes||[],archives=extra.archives||[],year=extra.year||new Date().getFullYear(),lastBackup=extra.lastBackup||0;
-data.forEach(p=>{p.id??=Date.now()+Math.random();p.gifts??=[]});
+const usedIds=new Set();
+function newId(){
+  let id;
+  do {
+    const words=crypto.getRandomValues(new Uint32Array(2));
+    id=(words[0]&0x1fffff)*0x100000000+words[1];
+  } while(!id||usedIds.has(id));
+  usedIds.add(id);
+  return id;
+}
+function normalizeIds(people){
+  usedIds.clear();
+  let changed=false;
+  for(const person of people){
+    person.gifts??=[];
+    for(const item of [person,...person.gifts]){
+      if(!Number.isSafeInteger(item.id)||item.id<=0||usedIds.has(item.id)){
+        item.id=newId();
+        changed=true;
+      }else usedIds.add(item.id);
+    }
+  }
+  return changed;
+}
+const personById=id=>data.find(person=>person.id===id);
+const giftById=(person,id)=>person?.gifts.find(gift=>gift.id===id);
+if(normalizeIds(data)){
+  try{localStorage.setItem(K_DATA,JSON.stringify(data))}catch{}
+}
 
-function save(){try{localStorage.setItem(K_DATA,JSON.stringify(data))}catch(e){toast('Storage is full – export a backup!')}render()}
-function persist(){try{localStorage.setItem(K_EXTRA,JSON.stringify({prefs,notes,wishlist,archives,year,lastBackup}))}catch(e){toast('Storage is full – export a backup!')}}
-function saveOverall(){try{overallBudget===null?localStorage.removeItem(K_OVERALL):localStorage.setItem(K_OVERALL,String(overallBudget))}catch(e){}}
+function save(){try{localStorage.setItem(K_DATA,JSON.stringify(data))}catch(e){toast('Storage is full – export a backup!')}queueBackup();render()}
+function persist(){try{localStorage.setItem(K_EXTRA,JSON.stringify({prefs,notes,wishlist,archives,year,lastBackup}))}catch(e){toast('Storage is full – export a backup!')}queueBackup()}
+function saveOverall(){try{overallBudget===null?localStorage.removeItem(K_OVERALL):localStorage.setItem(K_OVERALL,String(overallBudget))}catch(e){toast('Budget could not be saved in browser storage')}queueBackup()}
 
 /* ================= Helpers ================= */
 const $=s=>document.querySelector(s);
@@ -490,6 +520,9 @@ function drawLights(){
 /* ================= Snow ================= */
 const snow=(()=>{
   const c=$('#snow'),x=c.getContext('2d');let flakes=[],w,h,dpr,raf,t=0,col='255,255,255';
+  let battery;
+  const connection=navigator.connection;
+  const canAnimate=()=>motionOK()&&!document.hidden&&!prefs.batterySaver&&!connection?.saveData&&!(battery&&!battery.charging&&battery.level<=.2);
   function size(){dpr=Math.min(2,devicePixelRatio||1);w=innerWidth;h=innerHeight;c.width=w*dpr;c.height=h*dpr;x.setTransform(dpr,0,0,dpr,0,0)}
   function make(top){const z=Math.random();return{x:Math.random()*w,y:top?-10:Math.random()*h,z,r:.8+z*3.2,vy:.25+z*1.1,sw:Math.random()*Math.PI*2,sp:.004+Math.random()*.012,crystal:z>.88,rot:Math.random()*6,vr:(Math.random()-.5)*.02}}
   function crystal(f){x.save();x.translate(f.x,f.y);x.rotate(f.rot);x.strokeStyle=`rgba(${col},${.55+f.z*.4})`;x.lineWidth=1.2;x.beginPath();
@@ -498,17 +531,26 @@ const snow=(()=>{
     for(const f of flakes){f.sw+=f.sp;f.y+=f.vy;f.x+=Math.sin(f.sw)*.5*f.z+wind*f.z;f.rot+=f.vr;
       if(f.y>h+10){Object.assign(f,make(true))}if(f.x>w+10)f.x=-10;if(f.x<-10)f.x=w+10;
       if(f.crystal)crystal(f);else{x.beginPath();x.fillStyle=`rgba(${col},${.25+f.z*.6})`;x.arc(f.x,f.y,f.r,0,7);x.fill()}}
-    raf=requestAnimationFrame(frame)}
+    if(canAnimate())raf=requestAnimationFrame(frame)}
   function reset(){cancelAnimationFrame(raf);size();col=getComputedStyle(document.body).getPropertyValue('--snow').trim()||'255,255,255';
     const on=prefs.fallingSnowflakes;c.hidden=!on;if(!on)return;
     const n=Math.round(Math.min(220,w*h/7000));flakes=Array.from({length:n},()=>make(false));
-    if(motionOK())frame();else{t=0;frame();cancelAnimationFrame(raf)}}
+    if(!document.hidden)frame()}
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelAnimationFrame(raf);else reset()});
+  connection?.addEventListener?.('change',reset);
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change',reset);
+  navigator.getBattery?.().then(status=>{
+    battery=status;
+    battery.addEventListener('chargingchange',reset);
+    battery.addEventListener('levelchange',reset);
+    reset();
+  }).catch(()=>{});
   addEventListener('resize',()=>{clearTimeout(snow._r);snow._r=setTimeout(()=>{reset();drawLights()},150)});
   return{reset};
 })();
 
 /* ================= Countdown ================= */
-function christmas(){const n=new Date();let x=new Date(n.getFullYear(),11,25);const isDay=n.toDateString()===x.toDateString();if(n>x&&!isDay)x=new Date(n.getFullYear()+1,11,25);return{isDay,secs:isDay?0:Math.max(0,Math.floor((x-n)/1000))}}
+function christmas(){const n=new Date();let x=new Date(n.getFullYear(),11,25);const isDay=n.toDateString()===x.toDateString();if(n>x&&!isDay)x=new Date(n.getFullYear()+1,11,25);return{year:x.getFullYear(),isDay,secs:isDay?0:Math.max(0,Math.floor((x-n)/1000))}}
 function tick(){const el=$('#days');if(!el)return;const{isDay,secs}=christmas(),d=Math.floor(secs/86400),p=v=>String(v).padStart(2,'0');
   el.textContent=d;$('#daysLabel').textContent=isDay?'Merry Christmas!':d===1?'sleep until Christmas':'sleeps until Christmas';
   const c=$('#clock');c.hidden=!prefs.detailedTimer||isDay;
@@ -537,7 +579,7 @@ function homePage(){
   const visibleSpent=parts.reduce((total,part)=>total+part.v,0);
   let off=0;const seg=parts.filter(x=>x.v>0).map(x=>{const s=off;off+=x.v/visibleSpent*100;return`${/^#[0-9a-f]{6}$/i.test(x.p.color)?x.p.color:COLOURS[x.i%12]} ${s}% ${off}%`});
   const wrapped=all.filter(g=>g.status!==0).length?Math.round(all.filter(g=>g.status===3).length/all.filter(g=>g.status!==0).length*100):0;
-  let order=data.map((p,i)=>i);if(prefs.doneBottom)order.sort((a,b)=>!!data[a].done-!!data[b].done);
+  const order=[...data];if(prefs.doneBottom)order.sort((a,b)=>Number(!!a.done)-Number(!!b.done));
   const backupDue=prefs.backupReminder&&data.length&&Date.now()-lastBackup>7*864e5;
   return `
   <section class="card hero">${starsHTML()}${SLEIGH}
@@ -554,42 +596,46 @@ function homePage(){
     <div class="budgetrow"><span>${money(sum(all))} incl. ideas</span><span>± ${money(lw)} leeway</span></div>
     ${allocated>total?`<p class="small over">Individual budgets add up to ${money(allocated-total)} more than your total.</p>`:''}
     ${data.length?`<div class="chart"><div class="donut" style="background:${seg.length?`conic-gradient(${seg.join(',')})`:'var(--line)'}"><b>${wrapped}%<br><small class="muted">wrapped</small></b></div>
-      <div class="legend">${parts.map(x=>`<button onclick="jump(${x.i})"><i style="background:${/^#[0-9a-f]{6}$/i.test(x.p.color)?x.p.color:COLOURS[x.i%12]}"></i>${esc(x.p.name)}<span>${x.p.spoiler?'Hidden':money(x.v)}</span></button>`).join('')}</div></div>`:''}
+      <div class="legend">${parts.map(x=>`<button onclick="jump(${x.p.id})"><i style="background:${/^#[0-9a-f]{6}$/i.test(x.p.color)?x.p.color:COLOURS[x.i%12]}"></i>${esc(x.p.name)}<span>${x.p.spoiler?'Hidden':money(x.v)}</span></button>`).join('')}</div></div>`:''}
     <div class="statgrid">${STATUS.map((n,k)=>`<button class="stat" style="--s:${STATUS_C[k]}" onclick="filter=${k};go('Gifts')"><b>${all.filter(g=>g.status===k).length}</b><small>${n}</small></button>`).join('')}</div>
     <p class="small muted" style="margin:12px 0 0">${data.filter(p=>p.done).length} of ${data.length} people finished · ${all.filter(g=>g.status===1).length} awaiting delivery</p>
   </section>
-  <button class="btn addperson" onclick="editPerson(-1)">${svg('plus').replace('<svg','<svg width="22" height="22"')} Add someone to the list</button>
-  <div id="people">${order.map(i=>personCard(data[i],i)).join('')||`<div class="card" style="text-align:center;padding:36px 20px"><div class="empty-gift-art">${svg('gift')}</div><h2>Who's on the nice list?</h2><p class="muted">Add your first person to start planning their presents.</p></div>`}</div>`;
+  ${data.length?`<button class="btn addperson" onclick="editPerson(-1)">${svg('plus').replace('<svg','<svg width="22" height="22"')} Add someone to the list</button>`:`
+  <section class="card" aria-labelledby="welcome-title"><h2 id="welcome-title">Plan your first gift</h2>
+    <p class="muted">Add someone and set a budget. Open their card to add a gift, then track it from idea to wrapped.</p>
+    <button class="btn" onclick="editPerson(-1)">Add your first person</button></section>`}
+  <div id="people">${order.map(personCard).join('')}${data.length&&prefs.hideDone&&data.every(p=>p.done)?'<p class="muted">All finished people are hidden. You can show them again in Settings.</p>':''}</div>`;
 }
 
 function personCard(p,i){
+  const id=p.id;
   if(prefs.hideDone&&p.done)return'';
   const c=p.color||COLOURS[i%12],g=bought(p),sp=sum(g),b=Number(p.budget)||0,open=openSet.has(p.id),wr=p.gifts.filter(x=>x.status===3).length;
-  return `<article class="card person ${p.done?'done':''}" style="--pc:${esc(c)}" data-i="${i}">
+  return `<article class="card person ${p.done?'done':''}" style="--pc:${esc(c)}" data-person-id="${id}">
   <div class="phead">
     <button class="icon handle" aria-label="Reorder ${esc(p.name)} with the up and down arrow keys" aria-keyshortcuts="ArrowUp ArrowDown" onkeydown="reorderByKey(event)" onpointerdown="startDrag(event)">${svg('drag')}</button>
     <div class="avatar">${esc((p.name||'?').trim()[0]?.toUpperCase()||'?')}</div>
     <div class="pname"><b>${esc(p.name)}</b><small>${p.spoiler?'Spoiler protection on':`${wr}/${g.length} wrapped${p.interests?' · '+esc(String(p.interests).split(',').slice(0,2).join(', ')):''}`}</small></div>
-    <button class="icon" aria-label="${p.spoiler?'Show':'Hide'} gifts" onclick="data[${i}].spoiler=!data[${i}].spoiler;save()">${svg(p.spoiler?'eyeoff':'eye')}</button>
-    <button class="icon" aria-label="Edit ${esc(p.name)}" onclick="editPerson(${i})">${svg('edit')}</button>
-    <label class="check" title="Mark finished"><input type="checkbox" ${p.done?'checked':''} onchange="markDone(${i},this)" aria-label="Mark ${esc(p.name)} finished"><span></span></label>
+    <button class="icon" aria-label="${p.spoiler?'Show':'Hide'} gifts" onclick="toggleSpoiler(${id})">${svg(p.spoiler?'eyeoff':'eye')}</button>
+    <button class="icon" aria-label="Edit ${esc(p.name)}" onclick="editPerson(${id})">${svg('edit')}</button>
+    <label class="check" title="Mark finished"><input type="checkbox" ${p.done?'checked':''} onchange="markDone(${id},this)" aria-label="Mark ${esc(p.name)} finished"><span></span></label>
   </div>
   ${p.spoiler?`<div class="spoiler">Gifts hidden – no peeking!</div>`:`<div class="pbody">
     <div class="money3"><div><small>Spent</small><strong class="price">${money(sp)}</strong></div><div><small>${sp>b?'Over by':'Left'}</small><strong class="${sp>b+leeway(p)?'over':''}">${money(Math.abs(b-sp))}</strong></div><div><small>Budget</small><strong>${money(b)}</strong></div></div>
     ${budgetBar(sp,b,leeway(p))}
-    <div class="gifts ${open?'open':''}"><div>${sections(p,i)}</div></div>
-    <button class="toggle" onclick="toggleGifts(this,${i})" aria-expanded="${open}">${open?'Hide gifts ▴':`Show gifts (${p.gifts.length}) ▾`}</button>
+    <div class="gifts ${open?'open':''}"><div>${sections(p,id)}</div></div>
+    <button class="toggle" onclick="toggleGifts(this,${id})" aria-expanded="${open}">${open?'Hide gifts ▴':`Show gifts (${p.gifts.length}) ▾`}</button>
   </div>`}
   </article>`;
 }
 
-function sections(p,i){
-  const rows=p.gifts.map((g,j)=>({g,j}));
-  const sec=(cat,icon,title)=>{const r=rows.filter(({g})=>(g.category==='stocking'?'stocking':'main')===cat).sort((a,b)=>a.g.status-b.g.status);
-    const spent=sum(r.map(({g})=>g).filter(g=>g.status!==0));
-    return `<div class="section"><div class="shead">${svg(icon)} ${title}<span class="sum price">${money(spent)}</span><button class="icon" onclick="editGift(${i},-1,'${cat}')" aria-label="Add ${title}">${svg('plus')}</button></div>
-    ${r.map(({g,j})=>giftRow(g,i,j)).join('')||`<div class="empty">Nothing yet</div>`}
-    ${cat==='stocking'?`<button class="discover" onclick="finder(${i})">Discover stocking fillers <span>→</span></button>`:''}</div>`};
+function sections(p,id){
+  const rows=p.gifts;
+  const sec=(cat,icon,title)=>{const r=rows.filter(g=>(g.category==='stocking'?'stocking':'main')===cat).sort((a,b)=>a.status-b.status);
+    const spent=sum(r.filter(g=>g.status!==0));
+    return `<div class="section"><div class="shead">${svg(icon)} ${title}<span class="sum price">${money(spent)}</span><button class="icon" onclick="editGift(${id},-1,'${cat}')" aria-label="Add ${title}">${svg('plus')}</button></div>
+    ${r.map(g=>giftRow(g,id)).join('')||`<div class="empty">Nothing yet</div>`}
+    ${cat==='stocking'?`<button class="discover" onclick="finder(${id})">Discover stocking fillers <span>→</span></button>`:''}</div>`};
   return sec('main','gift','Main gifts')+sec('stocking','stocking','Stocking fillers');
 }
 
@@ -599,32 +645,40 @@ function thumb(g){
   if(!/^data:image\/jpeg;base64,/.test(u)&&!/^https?:\/\//i.test(u))return `<div class="gicon">${fallback}</div>`;
   return `<img class="thumb" src="${esc(u)}" alt="" loading="lazy" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="gicon" hidden>${fallback}</div>`;
 }
-function giftRow(g,i,j,who){
+function giftRow(g,personId,who){
   const late=g.status===1&&g.eta&&g.eta<today();
+  const christmasRisk=g.status===1&&g.eta&&g.eta>christmas().year+'-12-22';
   return `<div class="gift">${thumb(g)}<div class="ginfo">${who?`<div class="who">${esc(who)}</div>`:''}<b>${esc(g.name)}</b>
     <div class="meta"><span class="price">${money(g.price)}</span>${g.originalPrice&&Number(g.originalPrice)>Number(g.price)?`<span style="color:var(--ok)">saved ${money(g.originalPrice-g.price)}</span>`:''}
     ${g.status===1&&g.eta?`<span class="${late?'late':''}">${late?'overdue ':'ETA '}${esc(fmtDate(g.eta))}</span>`:''}
+    ${christmasRisk?'<span class="late">Expected after 22 December</span>':''}
     ${g.status===1&&g.tracking?`<a href="${trackUrl(g)}" target="_blank" rel="noopener">Track · ${esc(carrier(g))}</a>`:''}</div></div>
-    <div class="gactions"><button class="status" style="--s:${STATUS_C[g.status]}" onclick="chooseStatus(${i},${j})">${STATUS[g.status]}</button>
+    <div class="gactions"><button class="status" style="--s:${STATUS_C[g.status]}" onclick="chooseStatus(${personId},${g.id})">${STATUS[g.status]}</button>
     ${safeUrl(g.url)?`<a class="icon" href="${safeUrl(g.url)}" target="_blank" rel="noopener" aria-label="View product">${svg('link')}</a>`:''}
-    <button class="icon" onclick="editGift(${i},${j})" aria-label="Edit gift">${svg('edit')}</button></div></div>`;
+    <button class="icon" onclick="editGift(${personId},${g.id})" aria-label="Edit gift">${svg('edit')}</button></div></div>`;
 }
 const fmtDate=d=>{try{return new Date(d+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'})}catch(e){return d}};
 
-function visibleRows(){return data.flatMap((p,i)=>p.spoiler?[]:p.gifts.map((g,j)=>({p,i,g,j})))}
+function visibleRows(){return data.flatMap(p=>p.spoiler?[]:p.gifts.map(g=>({p,g})))}
 function giftsPage(){
   const rows=visibleRows(),sel=rows.filter(r=>filter===-1||r.g.status===filter).sort((a,b)=>a.g.status-b.g.status);
   const saved=rows.reduce((n,{g})=>n+(g.status!==0&&g.originalPrice?Math.max(0,g.originalPrice-g.price):0),0);
   return `<section class="card"><h2>Shopping list</h2>
     <div class="chips">${['All',...STATUS].map((n,k)=>`<button class="chip ${filter===k-1?'on':''}" onclick="filter=${k-1};render()">${n} <span class="muted">${k?rows.filter(r=>r.g.status===k-1).length:rows.length}</span></button>`).join('')}</div>
-    ${sel.map(({p,i,g,j})=>giftRow(g,i,j,p.name)).join('')||'<div class="empty">Nothing here yet</div>'}
+    ${sel.map(({p,g})=>giftRow(g,p.id,p.name)).join('')||'<div class="empty">Nothing here yet</div>'}
     ${saved?`<p style="margin:14px 0 0;font-weight:800;color:var(--ok)">You've saved ${money(saved)} so far</p>`:''}</section>
-    ${wishlist.length?`<section class="card"><h2>Ideas from older backups</h2>${wishlist.map(w=>`<div class="idea">${safeUrl(w.url)?`<a href="${safeUrl(w.url)}" target="_blank" rel="noopener">${esc(w.name)}</a>`:esc(w.name)}${w.person?`<span class="muted">${esc(w.person)}</span>`:''}</div>`).join('')}</section>`:''}`;
+    ${wishlist.length?`<section class="card"><h2>Ideas from older backups</h2>${wishlist.filter(Boolean).map(w=>`<div class="idea">${safeUrl(w.url)?`<a href="${safeUrl(w.url)}" target="_blank" rel="noopener">${esc(w.name)}</a>`:esc(w.name)}${w.person?`<span class="muted">${esc(w.person)}</span>`:''}</div>`).join('')}</section>`:''}`;
 }
 function deliveryPage(){
   const sel=visibleRows().filter(r=>r.g.status===1).sort((a,b)=>(a.g.eta||'9999').localeCompare(b.g.eta||'9999'));
   return `<section class="card"><h2>Delivery centre</h2><p class="muted small" style="margin-top:-6px">Everything ordered and on its way, soonest first. Couriers are guessed from tracking numbers – double-check if unsure.</p>
-  ${sel.map(({p,i,g,j})=>giftRow(g,i,j,p.name)).join('')||'<div class="empty">No parcels on the way. The sleigh is empty!</div>'}</section>`;
+  ${sel.map(({p,g})=>giftRow(g,p.id,p.name)).join('')||'<div class="empty">No parcels on the way. The sleigh is empty!</div>'}</section>
+  <section class="card"><h2>Christmas posting dates</h2>
+    ${christmas().year===2026?`<p>Royal Mail UK, December 2026</p><ul>
+      <li>18 December — 2nd Class and 2nd Class Signed For</li><li>19 December — Tracked 48</li>
+      <li>21 December — 1st Class, 1st Class Signed For and Tracked 24</li><li>23 December — Special Delivery Guaranteed</li>
+    </ul><p>Parcelforce UK, December 2026</p><ul><li>21 December — express48 and express48large</li><li>22 December — express10, expressAM and express24</li></ul>`:''}
+    <a href="https://www.royalmail.com/christmas/last-posting-dates" target="_blank" rel="noopener">Check the latest dates and international services</a></section>`;
 }
 function notesPage(){
   return `<section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Notes &amp; reminders</h2><button class="btn sm" onclick="editNote(-1)">+ Add</button></div>
@@ -637,26 +691,41 @@ function settingsPage(){
   return `<section class="card"><h2>Appearance</h2>
     <div class="chips">${[['dark','Night'],['light','Snowy day'],['system','System']].map(([t,n])=>`<button class="chip ${prefs.theme===t?'on':''}" onclick="setPref('theme','${t}')">${n}</button>`).join('')}</div>
     <label>Colour scheme</label><div class="schemes">${SCHEMES.map((s,i)=>`<button class="scheme ${prefs.scheme==i?'on':''}" onclick="setPref('scheme',${i})">${s.name}<span>${s.c.map(c=>`<i style="background:${c}"></i>`).join('')}</span></button>`).join('')}</div>
-    ${sw('fallingSnowflakes','Falling snow')}${sw('detailedTimer','Detailed countdown')}${sw('animations','Animations')}${sw('hidePrices','Hide individual prices')}${sw('haptic','Haptic feedback')}</section>
+    ${sw('fallingSnowflakes','Falling snow')}${sw('batterySaver','Pause animated snow to save battery')}${sw('detailedTimer','Detailed countdown')}${sw('animations','Animations')}${sw('hidePrices','Hide individual prices')}${sw('haptic','Haptic feedback')}</section>
   <section class="card"><h2>Organisation</h2>
     <div class="two"><label>Default budget (£)<input type="number" min="0" value="${prefs.budget}" onchange="setPref('budget',Math.max(0,+this.value))"></label><label>Default leeway (£)<input type="number" min="0" value="${prefs.leeway}" onchange="setPref('leeway',Math.max(0,+this.value))"></label></div>
     <label>New gifts start as</label><div class="chips">${[0,1].map(k=>`<button class="chip ${prefs.defaultStatus===k?'on':''}" onclick="setPref('defaultStatus',${k})">${STATUS[k]}</button>`).join('')}</div>
     ${sw('hideDone','Hide finished people')}${sw('doneBottom','Move finished people to the bottom')}</section>
   <section class="card"><h2>Backups</h2><p class="muted small" style="margin-top:-6px">Your list lives only in this browser. Backups from the original Santa's List work here too.</p>
+    <p class="muted small">The last seven changed versions are saved on this device when supported. Email a copy to keep a backup elsewhere.</p>
     <div class="two"><button class="btn" onclick="exportBackup()">Download backup</button><button class="btn ghost" onclick="textBackup(false)">Copy as text</button>
+    <button class="btn ghost" onclick="emailBackup()">Email myself a backup</button><button class="btn ghost" onclick="showAutomaticBackups()">Automatic backups</button>
+    <button class="btn ghost" onclick="protectStorage()">Protect saved data</button>
     <button class="btn ghost" onclick="$('#restoreFile').click()">Restore file</button><button class="btn ghost" onclick="textBackup(true)">Restore text</button></div>
     <div style="margin-top:8px">${sw('backupReminder','Weekly backup reminder')}</div>
     <p class="small muted">Last backup: ${lastBackup?new Date(lastBackup).toLocaleString('en-GB'):'never'}</p></section>
   <section class="card"><h2>Christmas ${year}</h2><button class="btn ghost wide" onclick="newYear()">Archive &amp; start a new Christmas</button>
     ${archives.map((a,i)=>`<button class="btn ghost wide" style="margin-top:8px" onclick="viewArchive(${i})">View Christmas ${a.year}</button>`).join('')}</section>`;
 }
-function setPref(k,v){prefs[k]=v;persist();buzz(10);if(['theme','scheme','animations','hidePrices','fallingSnowflakes'].includes(k))applyTheme();render()}
+function setPref(k,v){prefs[k]=v;persist();buzz(10);if(['theme','scheme','animations','hidePrices','fallingSnowflakes','batterySaver'].includes(k))applyTheme();render()}
 
 /* ================= Interactions ================= */
-function jump(i){if(data[i].spoiler)return;openSet.add(data[i].id);render();document.querySelector(`[data-i="${i}"]`)?.scrollIntoView({behavior:motionOK()?'smooth':'auto',block:'center'})}
-function toggleGifts(b,i){const id=data[i].id,box=b.previousElementSibling,o=!openSet.has(id);o?openSet.add(id):openSet.delete(id);box.classList.toggle('open',o);b.setAttribute('aria-expanded',o);b.textContent=o?'Hide gifts ▴':`Show gifts (${data[i].gifts.length}) ▾`}
-function setStatus(i,j,k){const was=data[i].gifts[j].status;data[i].gifts[j].status=k;buzz(15);save();if(k===3&&was!==3)burstAtCenter()}
-function markDone(i,el){data[i].done=el.checked;buzz(25);if(el.checked){const r=el.getBoundingClientRect();burst(r.left+r.width/2,r.top+r.height/2)}save();if(el.checked&&data.length&&data.every(p=>p.done))celebrate()}
+function jump(id){
+  const person=personById(id);if(!person||person.spoiler)return;
+  openSet.add(id);render();document.querySelector('.person[data-person-id="'+id+'"]')?.scrollIntoView({behavior:motionOK()?'smooth':'auto',block:'center'});
+}
+function toggleSpoiler(id){const person=personById(id);if(person){person.spoiler=!person.spoiler;save();}}
+function toggleGifts(b,id){const person=personById(id);if(!person)return;
+  const box=b.previousElementSibling,o=!openSet.has(id);o?openSet.add(id):openSet.delete(id);
+  box.classList.toggle('open',o);b.setAttribute('aria-expanded',o);b.textContent=o?'Hide gifts ▴':'Show gifts ('+person.gifts.length+') ▾';
+}
+function setStatus(id,giftId,k){const gift=giftById(personById(id),giftId);if(!gift)return;
+  const was=gift.status;gift.status=k;buzz(15);save();if(k===3&&was!==3)burstAtCenter();
+}
+function markDone(id,el){const person=personById(id);if(!person)return;person.done=el.checked;buzz(25);
+  if(el.checked){const r=el.getBoundingClientRect();burst(r.left+r.width/2,r.top+r.height/2)}
+  save();if(el.checked&&data.length&&data.every(p=>p.done))celebrate();
+}
 function burst(x,y){if(!motionOK())return;for(let k=0;k<14;k++){const s=document.createElement('span');s.className='burst';s.textContent='•';s.setAttribute('aria-hidden','true');const a=Math.random()*Math.PI*2,d=50+Math.random()*70;
   s.style.cssText=`color:${['#f4c766','#e0474c','#5fcf94','#e8f5ff'][k%4]};left:${x-9}px;top:${y-12}px;--x:${Math.cos(a)*d}px;--y:${Math.sin(a)*d}px;--r:${Math.random()*360}deg`;document.body.append(s);setTimeout(()=>s.remove(),1200)}}
 function burstAtCenter(){burst(innerWidth/2,innerHeight/2)}
@@ -665,15 +734,15 @@ function celebrate(){if(!motionOK())return;toast('Everyone is sorted – Merry C
 
 /* Drag to reorder */
 function savePersonOrder(list){
-  const indices=[...list.children].map(card=>Number(card.dataset.i));
-  const reordered=indices.map(index=>data[index]);
-  const slots=new Set(indices);
+  const ids=[...list.children].map(card=>Number(card.dataset.personId));
+  const reordered=ids.map(personById);
+  const slots=new Set(ids);
   let next=0;
-  data=data.map((person,index)=>slots.has(index)?reordered[next++]:person);
+  data=data.map(person=>slots.has(person.id)?reordered[next++]:person);
   save();
 }
 function canSwapPeople(card,other){
-  return other&&(!prefs.doneBottom||!!data[card.dataset.i].done===!!data[other.dataset.i].done);
+  return other&&(!prefs.doneBottom||!!personById(Number(card.dataset.personId))?.done===!!personById(Number(other.dataset.personId))?.done);
 }
 function reorderByKey(event){
   const {key,currentTarget}=event;
@@ -682,10 +751,10 @@ function reorderByKey(event){
   const card=currentTarget.closest('.person'),list=card.parentElement;
   const other=key==='ArrowUp'?card.previousElementSibling:card.nextElementSibling;
   if(!canSwapPeople(card,other))return;
-  const person=data[card.dataset.i];
+  const id=card.dataset.personId;
   list.insertBefore(other,key==='ArrowUp'?card.nextElementSibling:card);
   savePersonOrder(list);
-  document.querySelector('.person[data-i="'+data.indexOf(person)+'"] .handle')?.focus();
+  document.querySelector('.person[data-person-id="'+id+'"] .handle')?.focus();
 }
 function startDrag(event){
   if(event.button!==0||event.isPrimary===false)return;
@@ -745,42 +814,47 @@ function drawTags(){const f=$('#personForm');f.elements.interests.value=tags.joi
   $('#tagSuggest').innerHTML=SUGGEST.filter(s=>!tags.some(t=>t.toLowerCase()===s.toLowerCase())).map(s=>`<button type="button" class="chip" onclick="tags.push('${s}');drawTags()">+ ${s}</button>`).join('')}
 function addTag(){for(const t of splitTags($('#tagEntry').value))if(!tags.some(x=>x.toLowerCase()===t.toLowerCase()))tags.push(t);$('#tagEntry').value='';drawTags()}
 $('#tagAdd').onclick=addTag;$('#tagEntry').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addTag()}};
-function editPerson(i){editing=i;const f=$('#personForm'),p=data[i];f.reset();$('#personTitle').textContent=i<0?'Add someone':'Edit '+(p.name||'person');
+function editPerson(i){editing=i;const f=$('#personForm'),p=personById(i);if(i>=0&&!p)return;f.reset();$('#personTitle').textContent=i<0?'Add someone':'Edit '+(p.name||'person');
   f.elements.name.value=p?.name||'';f.elements.budget.value=p?.budget??prefs.budget;f.elements.leeway.value=p?.leeway??prefs.leeway;
   pickColour(p?.color||COLOURS[data.length%COLOURS.length]);tags=splitTags(p?.interests);drawTags();$('#personDelete').hidden=i<0;$('#personDlg').showModal()}
 $('#personForm').onsubmit=e=>{e.preventDefault();if($('#tagEntry').value.trim())addTag();const f=Object.fromEntries(new FormData(e.target));
-  if(editing<0){data.push({...f,id:Date.now(),done:false,gifts:[]});}else Object.assign(data[editing],f);$('#personDlg').close();save()};
-$('#personDelete').onclick=()=>{const i=editing;$('#personDlg').close();ask(`Remove ${data[i].name} and all their gifts?`,()=>{const p=data.splice(i,1)[0];save();toast(`${p.name} removed`,()=>{data.splice(i,0,p);save()})},'Remove')};
+  if(editing<0){data.push({...f,id:newId(),done:false,gifts:[]});}else{const person=personById(editing);if(!person)return;Object.assign(person,f);}$('#personDlg').close();save()};
+$('#personDelete').onclick=()=>{const person=personById(editing);if(!person)return;$('#personDlg').close();
+  ask('Remove '+person.name+' and all their gifts?',()=>{
+    const index=data.indexOf(person);if(index<0)return;
+    data.splice(index,1);save();toast(person.name+' removed',()=>{data.splice(index,0,person);save()});
+  },'Remove');
+};
 
 /* Gift editor */
 let gp,gj;const COURIERS=['Auto','Royal Mail','Evri','DPD','Yodel','UPS','Amazon','DHL','Other'];
 function drawCats(){const f=$('#giftForm');$('#catChips').innerHTML=[['main','Main gift'],['stocking','Stocking filler']].map(([c,n])=>`<button type="button" class="chip ${f.elements.category.value===c?'on':''}" onclick="$('#giftForm').elements.category.value='${c}';drawCats()">${n}</button>`).join('')}
 function drawCouriers(){const f=$('#giftForm');$('#courierChips').innerHTML=COURIERS.map(c=>`<button type="button" class="chip ${f.elements.courier.value===c?'on':''}" onclick="$('#giftForm').elements.courier.value='${c}';drawCouriers()">${c==='Auto'?'Auto-detect':c}</button>`).join('')}
-function editGift(i,j,cat='main'){gp=i;gj=j;const f=$('#giftForm'),g=data[i].gifts[j];f.reset();$('#photoFile').value='';
+function editGift(i,j,cat='main'){const person=personById(i),g=giftById(person,j);if(!person||(j>=0&&!g))return;gp=i;gj=j;const f=$('#giftForm');f.reset();$('#photoFile').value='';
   f.elements.status.value=cat==='idea'?0:prefs.defaultStatus;f.elements.category.value=cat==='idea'?'main':cat;f.elements.courier.value='Auto';
   if(g)for(const[k,v]of Object.entries(g))if(f.elements[k]&&k!=='image')f.elements[k].value=v??'';
   f.elements.image.value=g&&/^https?:/.test(g.image||'')?g.image:'';
-  $('#giftTitle').textContent=g?'Edit gift':cat==='idea'?'New gift idea':'New gift for '+data[i].name;
+  $('#giftTitle').textContent=g?'Edit gift':cat==='idea'?'New gift idea':'New gift for '+person.name;
   $('#imageHint').textContent=g?.image?.startsWith('data:')?'A photo is attached. Upload another to replace it.':'';
   f.querySelectorAll('details').forEach(d=>d.open=!!(g&&((d.textContent.includes('Original')&&g.originalPrice)||(d.textContent.includes('link')&&(g.url||g.image))||(d.textContent.includes('Delivery')&&(g.tracking||g.eta)))));
   trackHint();drawCats();drawCouriers();
   if(g){const del=document.createElement('button');del.type='button';del.className='btn danger';del.id='giftDel';del.textContent='Remove';del.onclick=()=>{$('#giftDlg').close();removeGift(i,j)};$('#giftDel')?.remove();f.querySelector('.dfoot').prepend(del)}else $('#giftDel')?.remove();
   $('#giftDlg').showModal()}
-$('#giftForm').onsubmit=async e=>{e.preventDefault();extractShare();const f=Object.fromEntries(new FormData(e.target)),file=$('#photoFile').files[0],old=data[gp].gifts[gj];
+$('#giftForm').onsubmit=async e=>{e.preventDefault();extractShare();const person=personById(gp),giftId=gj,old=giftById(person,giftId);if(!person||(giftId>=0&&!old))return;
+  const f=Object.fromEntries(new FormData(e.target)),file=$('#photoFile').files[0];
   if(file){try{f.image=await resizePhoto(file)}catch(err){$('#imageHint').textContent='Could not read that image.';return}}else if(!f.image&&old)f.image=old.image?.startsWith('data:')?old.image:'';
-  f.status=Number(f.status);f.price=Number(f.price)||0;if(f.originalPrice==='')delete f.originalPrice;else f.originalPrice=Number(f.originalPrice);
-  const wasWrapped=old?.status===3;if(gj<0)data[gp].gifts.push(f);else data[gp].gifts[gj]=f;openSet.add(data[gp].id);$('#giftDlg').close();save();if(f.status===3&&!wasWrapped)burstAtCenter()};
-function removeGift(i,j){ask('Remove this gift?',()=>{const g=data[i].gifts.splice(j,1)[0];save();toast(`“${g.name}” removed`,()=>{data[i].gifts.splice(j,0,g);save()})},'Remove')}
-function chooseStatus(i,j){const cur=data[i].gifts[j].status;$('#statusGrid').innerHTML=STATUS.map((n,k)=>`<button class="status ${cur===k?'on':''}" style="--s:${STATUS_C[k]}" onclick="$('#statusDlg').close();setStatus(${i},${j},${k})">${n}</button>`).join('');$('#statusDlg').showModal()}
+  f.status=Number(f.status);f.price=Number(f.price)||0;if(f.originalPrice===''){delete f.originalPrice;if(old)f.originalPrice=undefined;}else f.originalPrice=Number(f.originalPrice);
+  if(personById(person.id)!==person||(old&&giftById(person,giftId)!==old))return;
+  const wasWrapped=old?.status===3;if(old)Object.assign(old,f);else person.gifts.push({...f,id:newId()});openSet.add(person.id);$('#giftDlg').close();save();if(f.status===3&&!wasWrapped)burstAtCenter()};
+function removeGift(id,giftId){ask('Remove this gift?',()=>{
+  const person=personById(id),gift=giftById(person,giftId);if(!gift)return;
+  const index=person.gifts.indexOf(gift);person.gifts.splice(index,1);save();
+  toast('“'+gift.name+'” removed',()=>{const target=personById(id);if(target&&!giftById(target,giftId)){target.gifts.splice(index,0,gift);save();}});
+},'Remove')}
+function chooseStatus(i,j){const gift=giftById(personById(i),j);if(!gift)return;const cur=gift.status;$('#statusGrid').innerHTML=STATUS.map((n,k)=>`<button class="status ${cur===k?'on':''}" style="--s:${STATUS_C[k]}" onclick="$('#statusDlg').close();setStatus(${i},${j},${k})">${n}</button>`).join('');$('#statusDlg').showModal()}
 
 function extractShare(){const el=$('#giftForm').elements.url,v=el.value.trim(),m=v.match(/https?:\/\/\S+/i);if(m){const t=v.slice(0,m.index).trim().replace(/[|–:-]+$/,'').trim().replace(/\s*[-–|:]\s*Amazon(?:\.co\.uk|\.com)?$/i,'').trim();const n=$('#giftForm').elements.name;if(t&&!n.value)n.value=t;el.value=m[0].replace(/[),.]+$/,'')}}
 $('#giftForm').elements.url.addEventListener('change',extractShare);
-$('#fetchBtn').onclick=async()=>{extractShare();const f=$('#giftForm'),u=f.elements.url.value.trim();if(!/^https?:\/\//i.test(u)){$('#imageHint').textContent='Paste a product link first.';return}
-  $('#imageHint').textContent='Looking for product details…';
-  try{const r=await fetch(u,{signal:AbortSignal.timeout(7000)});if(!r.ok)throw 0;const d=new DOMParser().parseFromString(await r.text(),'text/html'),m=k=>d.querySelector(`meta[property="${k}"]`)?.content;
-    if(m('og:title')&&!f.elements.name.value)f.elements.name.value=m('og:title');if(m('og:image'))f.elements.image.value=new URL(m('og:image'),u).href;
-    const pr=m('product:price:amount');if(pr&&!f.elements.price.value&&Number.isFinite(+pr))f.elements.price.value=pr;$('#imageHint').textContent='Got what we could – check before saving.'}
-  catch(e){$('#imageHint').textContent='That shop blocks automatic lookups (most do). The link is saved – fill in the details by hand.'}};
 function resizePhoto(file){return new Promise((res,rej)=>{const im=new Image(),u=URL.createObjectURL(file);im.onload=()=>{const c=document.createElement('canvas'),s=Math.min(1,320/Math.max(im.width,im.height));c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL('image/jpeg',.8))};im.onerror=()=>{URL.revokeObjectURL(u);rej()};im.src=u})}
 
 /* Tracking */
@@ -792,7 +866,7 @@ $('#giftForm').elements.tracking.addEventListener('input',trackHint);
 
 /* Finder */
 let ideaList=[];
-function finder(i){const p=data[i],left=Math.max(0,Number(p.budget)+leeway(p)-sum(bought(p))),ctx=(p.interests||'')+' '+p.gifts.map(g=>g.name).join(' ');
+function finder(i){const p=personById(i);if(!p)return;const left=Math.max(0,Number(p.budget)+leeway(p)-sum(bought(p))),ctx=(p.interests||'')+' '+p.gifts.map(g=>g.name).join(' ');
   const cat=[[/golf/i,['Novelty golf tees','Golf ball marker','Golf towel']],[/gam(e|ing)|xbox|playstation|switch/i,['Gaming socks','Controller thumb grips','Gaming keyring']],[/coffee|espresso/i,['Coffee sampler','Coffee stencils','Coffee scoop']],[/book|read/i,['Magnetic bookmarks','Clip-on reading light','Book sleeve']],[/beauty|makeup|skin/i,['Makeup headband','Hand cream set','Travel mirror']],[/cook|bak|kitchen/i,['Novelty kitchen timer','Spice sampler','Mini whisk']],[/dog|cat|pet/i,['Pet themed socks','Pet keyring','Treat pouch']],[/gym|fitness|run/i,['Gym towel','Resistance bands','Sports socks']],[/music/i,['Guitar pick set','Earplugs for gigs','Music themed mug']],[/garden/i,['Seed bombs','Garden twine','Gardening gloves']],[/lego/i,['Lego minifigure pack','Lego keyring']]];
   let names=cat.filter(([re])=>re.test(ctx)).flatMap(x=>x[1]);for(const t of splitTags(p.interests))if(!cat.some(([re])=>re.test(t)))names.push(t+' accessories',t+' novelty gift');
   names.push('Chocolate coins','Mini puzzle','Novelty socks','Pocket card game','Lip balm','Hot chocolate bombs');
@@ -814,11 +888,83 @@ function removeNote(i){const n=notes.splice(i,1)[0];persist();render();toast('No
 
 /* Backups */
 const snapshot=()=>JSON.stringify({version:10,people:data,overallBudget,prefs,notes,wishlist,archives,year,lastBackup});
-function exportBackup(){lastBackup=Date.now();persist();const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([snapshot()],{type:'application/json'}));a.download=`santas-list-backup-${today()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);toast('Backup downloaded');render()}
+let backupDatabase,backupTimer;
+function openBackups(){
+  if(!backupDatabase)backupDatabase=new Promise((resolve,reject)=>{
+    const request=indexedDB.open('santas-list-rolling-backups',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('backups',{keyPath:'id',autoIncrement:true});
+    request.onsuccess=()=>{
+      request.result.onversionchange=()=>{request.result.close();backupDatabase=undefined;};
+      resolve(request.result);
+    };
+    request.onerror=()=>reject(request.error);
+  }).catch(error=>{backupDatabase=undefined;throw error;});
+  return backupDatabase;
+}
+async function recordBackup(payload){
+  try{
+    const db=await openBackups();
+    await new Promise((resolve,reject)=>{
+      const transaction=db.transaction('backups','readwrite');
+      const store=transaction.objectStore('backups');
+      const latest=store.openCursor(null,'prev');
+      latest.onsuccess=()=>{
+        if(latest.result?.value.payload===payload)return;
+        store.add({created:Date.now(),payload});
+        const keys=store.getAllKeys();
+        keys.onsuccess=()=>keys.result.slice(0,-7).forEach(key=>store.delete(key));
+      };
+      transaction.oncomplete=resolve;
+      transaction.onabort=()=>reject(transaction.error);
+    });
+  }catch{/* Manual backup remains available when IndexedDB is unavailable. */}
+}
+function queueBackup(){clearTimeout(backupTimer);backupTimer=setTimeout(()=>recordBackup(snapshot()),0);}
+async function showAutomaticBackups(){
+  let versions;
+  try{
+    const db=await openBackups();
+    versions=await new Promise((resolve,reject)=>{
+      const request=db.transaction('backups').objectStore('backups').getAll();
+      request.onsuccess=()=>resolve(request.result.reverse());
+      request.onerror=()=>reject(request.error);
+    });
+  }catch{toast('Automatic backups are unavailable. Download a backup instead.');return;}
+  const body=$('#infoBody');
+  body.innerHTML='<h2>Automatic backups</h2>'+(versions.length?'':'<p>No automatic backups on this device yet.</p>');
+  for(const version of versions){
+    const button=document.createElement('button');
+    button.type='button';button.className='btn ghost wide';button.style.marginBottom='8px';
+    button.textContent='Restore '+new Date(version.created).toLocaleString('en-GB');
+    button.onclick=()=>{$('#infoDlg').close();restoreFrom(version.payload);};
+    body.append(button);
+  }
+  $('#infoFoot').innerHTML='<button type="button" class="btn ghost" data-close>Close</button>';
+  $('#infoDlg').showModal();
+}
+function backupFile(){return new File([snapshot()],`santas-list-backup-${today()}.json`,{type:'application/json'});}
+function downloadBackup(file){
+  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function exportBackup(){lastBackup=Date.now();persist();downloadBackup(backupFile());toast('Backup downloaded');render();}
+async function emailBackup(){
+  const file=backupFile();
+  if(navigator.canShare?.({files:[file]})){
+    try{await navigator.share({files:[file],title:'Santa’s List backup'});return;}
+    catch(error){if(error.name==='AbortError')return;}
+  }
+  const subject=encodeURIComponent('Santa’s List backup');
+  const text=encodeURIComponent(snapshot());
+  if(text.length<=1500){location.href='mailto:?subject='+subject+'&body='+text;return;}
+  downloadBackup(file);
+  location.href='mailto:?subject='+subject+'&body='+encodeURIComponent('Attach the downloaded file '+file.name+' to keep a copy of your list.');
+  toast('Attach the downloaded backup in your email app.');
+}
 function restoreFrom(text){let raw;try{raw=JSON.parse(text)}catch(e){toast('That doesn\'t look like a backup');return}
   const d=Array.isArray(raw)?raw:raw.people;
-  if(!Array.isArray(d)||!d.every(p=>typeof p.name==='string'&&Array.isArray(p.gifts)&&p.gifts.every(g=>typeof g.name==='string'&&Number.isFinite(Number(g.price))&&[0,1,2,3].includes(g.status)))){toast('That backup is invalid');return}
-  ask('Replace your current list with this backup?',()=>{data=d;data.forEach(p=>p.id??=Date.now()+Math.random());
+  if(!Array.isArray(d)||!d.every(p=>p&&typeof p.name==='string'&&Array.isArray(p.gifts)&&p.gifts.every(g=>g&&typeof g.name==='string'&&Number.isFinite(Number(g.price))&&[0,1,2,3].includes(g.status)))){toast('That backup is invalid');return}
+  ask('Replace your current list with this backup?',()=>{recordBackup(snapshot());data=d;normalizeIds(data);openSet.clear();
     if(!Array.isArray(raw)){overallBudget=typeof raw.overallBudget==='number'?raw.overallBudget:null;saveOverall();if(raw.prefs)prefs={...defaults,...raw.prefs};notes=raw.notes||[];archives=raw.archives||[];year=raw.year||year;lastBackup=raw.lastBackup||0;
       wishlist=Array.isArray(raw.wishlist)?raw.wishlist:[];}
     persist();applyTheme();save();toast('Backup restored')},'Restore')}
@@ -836,7 +982,38 @@ function viewArchive(i){const a=archives[i];$('#infoBody').innerHTML=`<h2>Christ
   $('#infoFoot').innerHTML='<button type="button" class="btn ghost" data-close>Close</button>';$('#infoDlg').showModal()}
 
 /* ================= Boot ================= */
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+let installPrompt;
+window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;$('#installApp').hidden=false;});
+window.addEventListener('appinstalled',()=>{$('#installApp').hidden=true;requestStorageProtection();});
+async function requestStorageProtection(){
+  try{return !!(await navigator.storage?.persisted?.()||await navigator.storage?.persist?.());}
+  catch{return false;}
+}
+async function protectStorage(){
+  const granted=await requestStorageProtection();
+  toast(granted?'Browser storage protection is on.':'Storage protection was unavailable. Keep a backup outside this browser.');
+}
+async function installApp(){
+  if(installPrompt){
+    const prompt=installPrompt;installPrompt=undefined;
+    try{const choice=await prompt.prompt();if(choice?.outcome==='accepted')requestStorageProtection();}
+    catch{showInstallHelp();}
+  }else showInstallHelp();
+}
+function showInstallHelp(){
+  requestStorageProtection();
+  $('#infoBody').innerHTML='<h2>Add Santa’s List to your home screen</h2><p>On iPhone or iPad, open this page in Safari. Tap Share, then Add to Home Screen. On Android or PC, use your browser’s Install app or Add to Home Screen menu.</p><p>If you already have a list, download a backup first. If the installed app opens with an empty list, restore that backup in Settings.</p>';
+  $('#infoFoot').innerHTML='<button type="button" class="btn ghost" data-close>Close</button>';
+  $('#infoDlg').showModal();
+}
+if(['https:','http:'].includes(location.protocol)){
+  $('#installApp').hidden=standalone();
+  if(standalone())requestStorageProtection();
+  navigator.serviceWorker?.register('./sw.js').catch(error=>console.warn('Offline setup could not complete.',error));
+}
 drawLights();applyTheme();render();setInterval(tick,1000);
+if(data.length||notes.length||wishlist.length||archives.length||overallBudget!==null)queueBackup();
 </script>
 </body>
 </html>

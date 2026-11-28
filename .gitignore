@@ -6,6 +6,8 @@
 /private/
 /backups/
 *.json
+!/package.json
+!/package-lock.json
 *.db
 *.sqlite*
 .env
